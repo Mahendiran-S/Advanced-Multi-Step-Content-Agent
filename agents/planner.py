@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import config
@@ -84,6 +85,101 @@ def _strip_markdown_fences(raw_text: str) -> str:
     return cleaned
 
 
+_VAGUE_REQUEST_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^(?:write|create|make|generate|do|give me)\s+(?:something|anything|content|a post|posts|text|stuff)\.?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:help|help me|test|idk|anything)\.?$", re.IGNORECASE),
+)
+
+_EXACT_WORD_COUNT_PATTERN = re.compile(
+    r"\b(?:exactly|strictly|precisely)\s+(\d+)\s+words?\b",
+    re.IGNORECASE,
+)
+_MIN_WORD_COUNT_PATTERN = re.compile(
+    r"\b(?:at least|minimum(?: of)?|more than|over)\s+(\d+)\s+words?\b",
+    re.IGNORECASE,
+)
+_MAX_WORD_COUNT_PATTERN = re.compile(
+    r"\b(?:at most|maximum(?: of)?|under|less than|no more than)\s+(\d+)\s+words?\b",
+    re.IGNORECASE,
+)
+
+
+def validate_user_request(
+    brand: str | None,
+    objective: str | None,
+) -> tuple[str, str]:
+    """Validate target brand and objective for emptiness, length, vagueness, and contradictions."""
+    if brand is None:
+        clean_brand = config.DEFAULT_BRAND.strip()
+    else:
+        clean_brand = brand.strip()
+    if not clean_brand:
+        raise ValueError(
+            "Target brand cannot be empty or whitespace-only. Please provide a brand name."
+        )
+    if len(clean_brand) > config.MAX_BRAND_LENGTH:
+        raise ValueError(
+            f"Target brand exceeds maximum length of {config.MAX_BRAND_LENGTH} characters."
+        )
+
+    if objective is None:
+        raise ValueError(
+            "Clarification needed: content objective is missing. Please describe what you want created."
+        )
+    clean_objective = objective.strip()
+    if not clean_objective:
+        raise ValueError(
+            "Content objective cannot be empty or whitespace-only. Please describe your content goal."
+        )
+    if len(clean_objective) > config.MAX_OBJECTIVE_LENGTH:
+        raise ValueError(
+            f"Content objective exceeds maximum length of {config.MAX_OBJECTIVE_LENGTH} characters."
+        )
+
+    # Check for vague / missing-topic requests
+    words = clean_objective.split()
+    if any(pat.match(clean_objective) for pat in _VAGUE_REQUEST_PATTERNS) or (
+        len(words) < 3 and len(clean_objective) < 20
+    ):
+        raise ValueError(
+            "Clarification needed: your request is missing essential topic details. "
+            "Please specify the product, theme, or campaign goal you want covered."
+        )
+
+    # Check for contradictory exact word-count requirements
+    exact_counts = {int(m) for m in _EXACT_WORD_COUNT_PATTERN.findall(clean_objective)}
+    if len(exact_counts) > 1:
+        counts_str = " and ".join(str(c) for c in sorted(exact_counts))
+        raise ValueError(
+            f"Conflicting requirements detected: contradictory word-count constraints ({counts_str} words)."
+        )
+
+    min_counts = [int(m) for m in _MIN_WORD_COUNT_PATTERN.findall(clean_objective)]
+    max_counts = [int(m) for m in _MAX_WORD_COUNT_PATTERN.findall(clean_objective)]
+    if min_counts and max_counts and max(min_counts) > min(max_counts):
+        raise ValueError(
+            f"Conflicting requirements detected: minimum word count ({max(min_counts)}) "
+            f"exceeds maximum word count ({min(max_counts)})."
+        )
+
+    # Check if objective explicitly excludes the target brand
+    escaped_brand = re.escape(clean_brand)
+    exclusion_pattern = re.compile(
+        rf"\b(?:do\s+not|don't|never|avoid)\s+mention(?:ing)?\s+{escaped_brand}\b|"
+        rf"\bexclude\s+{escaped_brand}\b",
+        re.IGNORECASE,
+    )
+    if exclusion_pattern.search(clean_objective):
+        raise ValueError(
+            f"Conflicting requirements detected: objective asks to exclude target brand '{clean_brand}'."
+        )
+
+    return clean_brand, clean_objective
+
+
 def create_content_plan(
     brand: str | None = None,
     objective: str = (
@@ -92,13 +188,7 @@ def create_content_plan(
     ),
 ) -> ContentPlan:
     """Run the Planner Agent to generate and validate a structured ContentPlan."""
-    target_brand = (brand or config.DEFAULT_BRAND).strip()
-    if not target_brand:
-        raise ValueError("Target brand cannot be empty.")
-
-    clean_objective = objective.strip()
-    if not clean_objective:
-        raise ValueError("Content objective cannot be empty.")
+    target_brand, clean_objective = validate_user_request(brand=brand, objective=objective)
 
     prompt = (
         f"Create a structured content plan for:\n"

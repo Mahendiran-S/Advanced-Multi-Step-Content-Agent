@@ -9,10 +9,21 @@ from typing import Any
 
 import config
 from agents.llm_client import LLMClientError
-from agents.planner import create_content_plan, format_content_plan_markdown
+from agents.planner import (
+    create_content_plan,
+    format_content_plan_markdown,
+    validate_user_request,
+)
+from agents.relevance_validator import validate_request_relevance
 from agents.researcher import conduct_research
 from agents.reviewer import review_content
 from agents.writer import write_content_deliverables
+from tools.resource_guard import (
+    ResourceGuard,
+    ResourceLimitError,
+    reset_active_guard,
+    set_active_guard,
+)
 
 DEFAULT_OBJECTIVE = (
     "Showcase the brand's current strategy, product innovation, and sustainability "
@@ -30,11 +41,19 @@ def run_pipeline(
     output_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Execute Planner -> Researcher -> Writer -> Reviewer sequentially."""
-    target_brand = (brand or config.DEFAULT_BRAND).strip()
-    if not target_brand:
-        raise PipelineError("Configuration failed: Target brand cannot be empty.")
+    resolved_objective = DEFAULT_OBJECTIVE if objective is None else objective
+    try:
+        target_brand, target_objective = validate_user_request(
+            brand=brand,
+            objective=resolved_objective,
+        )
+        validate_request_relevance(
+            brand=target_brand,
+            objective=target_objective,
+        )
+    except ValueError as exc:
+        raise PipelineError(f"Input validation failed: {exc}") from exc
 
-    target_objective = (objective or DEFAULT_OBJECTIVE).strip()
     target_output_dir = output_dir or config.OUTPUT_DIR
 
     try:
@@ -43,55 +62,64 @@ def run_pipeline(
         raise PipelineError(f"Configuration error: {exc}") from exc
 
     target_output_dir.mkdir(parents=True, exist_ok=True)
+    guard = ResourceGuard()
+    guard_token = set_active_guard(guard)
 
-    # Stage 1: Planner Agent
-    print(f"\n[1/4] Running Planner Agent for '{target_brand}'...")
     try:
-        content_plan = create_content_plan(
-            brand=target_brand,
-            objective=target_objective,
-        )
-        plan_path = target_output_dir / "01_content_plan.md"
-        plan_path.write_text(format_content_plan_markdown(content_plan), encoding="utf-8")
-    except (LLMClientError, ValueError, Exception) as exc:
-        raise PipelineError(f"Stage 1 (Planner Agent) failed: {exc}") from exc
+        # Stage 1: Planner Agent
+        print(f"\n[1/4] Running Planner Agent for '{target_brand}'...")
+        try:
+            guard.check_pipeline_timeout()
+            content_plan = create_content_plan(
+                brand=target_brand,
+                objective=target_objective,
+            )
+            plan_path = target_output_dir / "01_content_plan.md"
+            plan_path.write_text(format_content_plan_markdown(content_plan), encoding="utf-8")
+        except (ResourceLimitError, LLMClientError, ValueError, Exception) as exc:
+            raise PipelineError(f"Stage 1 (Planner Agent) failed: {exc}") from exc
 
-    # Stage 2: Researcher Agent
-    print(f"[2/4] Running Researcher Agent for '{target_brand}'...")
-    try:
-        research_brief = conduct_research(
-            brand=target_brand,
-            content_plan=content_plan,
-            output_path=target_output_dir / "02_research_brief.md",
-        )
-    except (LLMClientError, ValueError, Exception) as exc:
-        raise PipelineError(f"Stage 2 (Researcher Agent) failed: {exc}") from exc
+        # Stage 2: Researcher Agent
+        print(f"[2/4] Running Researcher Agent for '{target_brand}'...")
+        try:
+            guard.check_pipeline_timeout()
+            research_brief = conduct_research(
+                brand=target_brand,
+                content_plan=content_plan,
+                output_path=target_output_dir / "02_research_brief.md",
+            )
+        except (ResourceLimitError, LLMClientError, ValueError, Exception) as exc:
+            raise PipelineError(f"Stage 2 (Researcher Agent) failed: {exc}") from exc
 
-    # Stage 3: Writer Agent
-    print(f"[3/4] Running Writer Agent for '{target_brand}'...")
-    try:
-        deliverables = write_content_deliverables(
-            brand=target_brand,
-            content_plan=content_plan,
-            research_brief=research_brief,
-            output_dir=target_output_dir,
-        )
-    except (LLMClientError, ValueError, Exception) as exc:
-        raise PipelineError(f"Stage 3 (Writer Agent) failed: {exc}") from exc
+        # Stage 3: Writer Agent
+        print(f"[3/4] Running Writer Agent for '{target_brand}'...")
+        try:
+            guard.check_pipeline_timeout()
+            deliverables = write_content_deliverables(
+                brand=target_brand,
+                content_plan=content_plan,
+                research_brief=research_brief,
+                output_dir=target_output_dir,
+            )
+        except (ResourceLimitError, LLMClientError, ValueError, Exception) as exc:
+            raise PipelineError(f"Stage 3 (Writer Agent) failed: {exc}") from exc
 
-    # Stage 4: Reviewer Agent
-    print(f"[4/4] Running Reviewer Agent for '{target_brand}'...")
-    try:
-        review_report = review_content(
-            content_plan=content_plan,
-            research_brief=research_brief,
-            blog_draft=deliverables.blog_draft,
-            social_posts=deliverables.social_posts,
-            newsletter=deliverables.newsletter,
-            output_path=target_output_dir / "06_review_report.md",
-        )
-    except (LLMClientError, ValueError, Exception) as exc:
-        raise PipelineError(f"Stage 4 (Reviewer Agent) failed: {exc}") from exc
+        # Stage 4: Reviewer Agent
+        print(f"[4/4] Running Reviewer Agent for '{target_brand}'...")
+        try:
+            guard.check_pipeline_timeout()
+            review_report = review_content(
+                content_plan=content_plan,
+                research_brief=research_brief,
+                blog_draft=deliverables.blog_draft,
+                social_posts=deliverables.social_posts,
+                newsletter=deliverables.newsletter,
+                output_path=target_output_dir / "06_review_report.md",
+            )
+        except (ResourceLimitError, LLMClientError, ValueError, Exception) as exc:
+            raise PipelineError(f"Stage 4 (Reviewer Agent) failed: {exc}") from exc
+    finally:
+        reset_active_guard(guard_token)
 
     print("\nPipeline completed successfully!")
     print(f"Outputs saved to: {target_output_dir}")

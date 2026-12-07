@@ -75,6 +75,30 @@ class TestResearcherAgent(unittest.TestCase):
         self.assertEqual(tier_reuters, "high")
         self.assertEqual(tier_blog, "medium")
 
+    def test_domain_spoofing_and_url_normalization(self) -> None:
+        # Exact trusted domain & legitimate subdomain
+        self.assertEqual(classify_source_reliability("https://nike.com/article", "Nike")[0], "high")
+        self.assertEqual(classify_source_reliability("https://www.nike.com/article", "Nike")[0], "high")
+
+        # Spoofed trusted-domain suffixes, unrelated hostnames, and lookalikes
+        self.assertEqual(classify_source_reliability("https://nike.com.example.org/article", "Nike")[0], "low")
+        self.assertEqual(classify_source_reliability("https://nike-official.example.com/article", "Nike")[0], "low")
+        self.assertEqual(classify_source_reliability("https://notnike.com/article", "Nike")[0], "low")
+        self.assertEqual(classify_source_reliability("https://www.nike.com.attacker.org/article", "Nike")[0], "low")
+
+        # Uppercase and trailing-dot normalization
+        self.assertEqual(classify_source_reliability("https://WWW.NIKE.COM/article", "Nike")[0], "high")
+        self.assertEqual(classify_source_reliability("https://www.nike.com./article", "Nike")[0], "high")
+
+        # Malformed URLs
+        self.assertEqual(classify_source_reliability("not a valid url", "Nike")[0], "low")
+        self.assertEqual(classify_source_reliability("ftp://nike.com/file", "Nike")[0], "low")
+        self.assertEqual(classify_source_reliability("", "Nike")[0], "low")
+
+        # Unknown domain is not trusted as 'high' & legitimate trusted publication is 'high'
+        self.assertNotEqual(classify_source_reliability("https://example.com/article", "Nike")[0], "high")
+        self.assertEqual(classify_source_reliability("https://www.reuters.com/business", "Nike")[0], "high")
+
     def test_conduct_research_success_and_saves_file(self) -> None:
         plan = _sample_content_plan()
 

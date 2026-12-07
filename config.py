@@ -17,6 +17,22 @@ load_dotenv(dotenv_path=BASE_DIR / ".env")
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 DEFAULT_BRAND: str = os.getenv("DEFAULT_BRAND", "Nike")
 
+# Input validation limits
+MAX_BRAND_LENGTH: int = int(os.getenv("MAX_BRAND_LENGTH", "100"))
+MAX_OBJECTIVE_LENGTH: int = int(os.getenv("MAX_OBJECTIVE_LENGTH", "1000"))
+
+# Resource, token, and execution limits
+MAX_RESEARCH_SEARCHES: int = int(os.getenv("MAX_RESEARCH_SEARCHES", "6"))
+MAX_FETCHED_PAGES: int = int(os.getenv("MAX_FETCHED_PAGES", "5"))
+MAX_RESEARCH_CONTENT_CHARS: int = int(os.getenv("MAX_RESEARCH_CONTENT_CHARS", "20000"))
+MAX_LLM_INPUT_TOKENS: int = int(os.getenv("MAX_LLM_INPUT_TOKENS", "30000"))
+MAX_LLM_OUTPUT_TOKENS: int = int(os.getenv("MAX_LLM_OUTPUT_TOKENS", "4096"))
+API_TIMEOUT_MS: int = int(os.getenv("API_TIMEOUT_MS", "30000"))
+SEARCH_TIMEOUT_SECONDS: int = int(os.getenv("SEARCH_TIMEOUT_SECONDS", "15"))
+MAX_PIPELINE_TIMEOUT_SECONDS: float = float(os.getenv("MAX_PIPELINE_TIMEOUT_SECONDS", "180"))
+MAX_REPEATED_TOOL_CALLS: int = int(os.getenv("MAX_REPEATED_TOOL_CALLS", "2"))
+MAX_ESTIMATED_COST_USD: float = float(os.getenv("MAX_ESTIMATED_COST_USD", "0.50"))
+
 # API keys (loaded from environment; never hardcoded)
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY", "").strip()
